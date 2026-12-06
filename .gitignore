@@ -1,0 +1,16 @@
+# Instrucciones locales para agentes (no subir)
+AGENTS.md
+docs/ARCHITECTURE.md
+
+# Entorno y dependencias
+.env
+.env.*
+target/
+node_modules/
+dist/
+*.exe
+*.db
+*.db-wal
+*.db-shm
+*.log
+.DS_Store
