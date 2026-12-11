@@ -76,9 +76,9 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 
-# 2. Servidor de sync (puerto 8187)
+# 2. Servidor de sync (puerto 8187; lee variables del proceso, no carga .env)
 cd sync-server
-cp .env.example .env
+export SYNCSHELL_ADDR=:8187            # opcional, el valor por defecto ya es :8187
 go test ./... -race
 go run .
 
