@@ -5,9 +5,11 @@ docs/ARCHITECTURE.md
 # Entorno y dependencias
 .env
 .env.*
+!.env.example
 target/
 node_modules/
 dist/
+src-tauri/gen/
 *.exe
 *.db
 *.db-wal

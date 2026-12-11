@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Capacidad mínima de la ventana principal: únicamente eventos de la aplicación (progreso de jobs y estados). Los comandos IPC de la app no requieren permisos adicionales.",
+  "windows": ["main"],
+  "permissions": ["core:event:default"]
+}
