@@ -1,0 +1,9 @@
+{
+  "version": "0.2.0",
+  "url": "https://example.com/releases/syncshell-0.2.0.zip",
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "size": 1048576,
+  "entry": "syncshell.exe",
+  "notes": "Paquete de ejemplo: reemplaza url, sha256 y size por los de tu release.",
+  "published_at": "2026-01-01T00:00:00.000Z"
+}
