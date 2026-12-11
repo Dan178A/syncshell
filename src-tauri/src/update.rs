@@ -152,10 +152,17 @@ pub struct InstallReport {
 struct PendingJournal {
     version: String,
     previous_version: Option<String>,
-    installed: Vec<String>,
+    /// Archivos cuyo destino ya contiene la versión nueva.
+    replaced: Vec<String>,
+    /// Archivos con copia `<destino>.pending` pendientes de swap.
     pending: Vec<String>,
     entry: String,
     created_at: i64,
+}
+
+enum SwapOutcome {
+    Replaced,
+    Pending,
 }
 
 /// Valida una ruta extraída del zip. Rechaza rutas absolutas, unidades de Windows, barras
@@ -424,60 +431,41 @@ pub fn install_package(
     };
 
     let previous_version = current_version(install_dir);
-    let installed: Vec<String> = extracted
-        .iter()
-        .map(|path| path_to_portable(path))
-        .collect();
     let backups = backups_dir(install_dir, &manifest.version);
     let _ = fs::remove_dir_all(&backups);
     fs::create_dir_all(&backups)?;
 
     let mut replaced = Vec::new();
     let mut pending = Vec::new();
+    let mut failure = None;
     for relative in &extracted {
-        let source = staging.join(relative);
-        let target = install_dir.join(relative);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut backup_ready = true;
-        if target.exists() {
-            let backup = backups.join(relative);
-            if let Some(parent) = backup.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            if !backup.exists() && fs::copy(&target, &backup).is_err() {
-                // El destino está bloqueado (típico `.exe` en ejecución en Windows): no se puede
-                // leer para respaldarlo, así que se deja intacto y el swap se aplaza.
-                backup_ready = false;
-            }
-        }
-        if !backup_ready {
-            let pending_file = pending_path(&target);
-            fs::copy(&source, &pending_file)?;
-            pending.push(path_to_portable(relative));
-            continue;
-        }
-        match fs::rename(&source, &target) {
-            Ok(()) => replaced.push(path_to_portable(relative)),
-            Err(_) => {
-                let pending_file = pending_path(&target);
-                fs::copy(&source, &pending_file)?;
-                pending.push(path_to_portable(relative));
+        match install_one(install_dir, &staging, &backups, relative) {
+            Ok(SwapOutcome::Replaced) => replaced.push(path_to_portable(relative)),
+            Ok(SwapOutcome::Pending) => pending.push(path_to_portable(relative)),
+            Err(error) => {
+                failure = Some(error);
+                break;
             }
         }
     }
     let _ = fs::remove_dir_all(&staging);
+    replaced.sort();
     pending.sort();
 
     let journal = PendingJournal {
         version: manifest.version.clone(),
         previous_version,
-        installed: installed.clone(),
+        replaced: replaced.clone(),
         pending: pending.clone(),
         entry: manifest.entry.clone(),
         created_at: clock::now_millis(),
     };
+
+    if let Some(error) = failure {
+        // Un error a mitad del swap no debe dejar una instalación mezclada.
+        rollback(install_dir, &journal)?;
+        return Err(error);
+    }
 
     if !pending.is_empty() {
         write_journal(install_dir, &journal)?;
@@ -504,6 +492,44 @@ pub fn install_package(
         deferred: false,
         healthcheck_passed: true,
     })
+}
+
+fn install_one(
+    install_dir: &Path,
+    staging: &Path,
+    backups: &Path,
+    relative: &Path,
+) -> Result<SwapOutcome> {
+    let source = staging.join(relative);
+    let target = install_dir.join(relative);
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let mut backup_ready = true;
+    if target.exists() {
+        let backup = backups.join(relative);
+        if let Some(parent) = backup.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if !backup.exists() && fs::copy(&target, &backup).is_err() {
+            // El destino está bloqueado (típico `.exe` en ejecución en Windows): no se puede
+            // leer para respaldarlo, así que se deja intacto y el swap se aplaza.
+            backup_ready = false;
+        }
+    }
+    if !backup_ready {
+        fs::copy(&source, pending_path(&target))?;
+        return Ok(SwapOutcome::Pending);
+    }
+
+    match fs::rename(&source, &target) {
+        Ok(()) => Ok(SwapOutcome::Replaced),
+        Err(_) => {
+            fs::copy(&source, pending_path(&target))?;
+            Ok(SwapOutcome::Pending)
+        }
+    }
 }
 
 /// Completa en el arranque los swaps `.pending` que quedaron de una instalación anterior.
@@ -546,8 +572,10 @@ pub fn finish_pending_swaps(
     }
 
     if !remaining.is_empty() {
-        journal.pending = remaining.clone();
         completed.sort();
+        journal.replaced.extend(completed.iter().cloned());
+        journal.replaced.sort();
+        journal.pending = remaining.clone();
         write_journal(install_dir, &journal)?;
         return Ok(Some(InstallReport {
             version: journal.version,
@@ -558,6 +586,9 @@ pub fn finish_pending_swaps(
         }));
     }
 
+    journal.replaced.extend(completed);
+    journal.replaced.sort();
+    journal.replaced.dedup();
     journal.pending.clear();
     let healthcheck = match healthcheck {
         Some(healthcheck) => healthcheck.clone(),
@@ -572,7 +603,7 @@ pub fn finish_pending_swaps(
     cleanup_after_success(install_dir, &journal);
     Ok(Some(InstallReport {
         version: journal.version,
-        installed: journal.installed,
+        installed: journal.replaced,
         pending: Vec::new(),
         deferred: false,
         healthcheck_passed: true,
@@ -672,7 +703,8 @@ fn run_healthcheck(install_dir: &Path, healthcheck: &HealthCheck) -> Result<()> 
 
 fn rollback(install_dir: &Path, journal: &PendingJournal) -> Result<()> {
     let backups = backups_dir(install_dir, &journal.version);
-    for relative in &journal.installed {
+    // Solo se restauran los destinos que realmente recibieron la versión nueva.
+    for relative in &journal.replaced {
         let portable = relative.replace('/', std::path::MAIN_SEPARATOR_STR);
         let target = install_dir.join(&portable);
         let backup = backups.join(&portable);
@@ -682,8 +714,15 @@ fn rollback(install_dir: &Path, journal: &PendingJournal) -> Result<()> {
             }
             fs::copy(&backup, &target)?;
         } else if target.exists() {
+            // Archivo nuevo sin versión previa: se elimina.
             fs::remove_file(&target)?;
         }
+        let _ = fs::remove_file(pending_path(&target));
+    }
+    // Los pendientes nunca tocaron el destino: basta con descartar la copia `.pending`.
+    for relative in &journal.pending {
+        let portable = relative.replace('/', std::path::MAIN_SEPARATOR_STR);
+        let target = install_dir.join(&portable);
         let _ = fs::remove_file(pending_path(&target));
     }
     match &journal.previous_version {
@@ -948,6 +987,34 @@ mod tests {
         assert_eq!(fs::read(dir.path().join("app.txt")).unwrap(), b"v1");
         assert_eq!(current_version(dir.path()).as_deref(), Some("1.0.0"));
         assert!(!has_pending_swaps(dir.path()));
+    }
+
+    #[test]
+    fn mid_commit_io_error_rolls_back_replaced_files() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("a.txt"), b"v1").unwrap();
+        // Un archivo normal con el mismo nombre que un directorio del paquete fuerza un error
+        // de E/S a mitad del swap.
+        fs::write(dir.path().join("dir"), b"soy un archivo").unwrap();
+
+        let zip = zip_with(&[("a.txt", b"v2"), ("dir/file.txt", b"nuevo")]);
+        let manifest = manifest_for("2.0.0", &zip);
+        let result = install_package(
+            dir.path(),
+            &zip,
+            &manifest,
+            InstallOptions {
+                healthcheck: HealthCheck::file_present("app.txt"),
+            },
+        );
+        assert!(
+            result.is_err(),
+            "el paquete debe fallar al crear dir/file.txt"
+        );
+        assert_eq!(fs::read(dir.path().join("a.txt")).unwrap(), b"v1");
+        assert!(!dir.path().join("dir/file.txt").exists());
+        assert!(!has_pending_swaps(dir.path()));
+        assert!(current_version(dir.path()).is_none());
     }
 
     #[test]
