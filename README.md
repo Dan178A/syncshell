@@ -172,7 +172,7 @@ Content-Type: application/json
 ## Verificación
 
 ```bash
-# Rust: 42 tests (WAL, outbox, cola, updater, sync y servicio)
+# Rust: 43 tests (WAL, outbox, cola, updater, sync y servicio)
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
